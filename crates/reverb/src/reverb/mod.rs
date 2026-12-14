@@ -1,13 +1,16 @@
 //! A Reverb server for local development, which speaks the Pusher protocol that Laravel Echo
 //! and `pusher-js` connect with.
 //!
-//! The server keeps its connections and channels in memory, in one process. Browsers connect to
-//! `/app/{key}`, and applications publish events through the signed HTTP API under
-//! `/apps/{id}`, as they do with any Reverb server.
+//! The server keeps its connections and channels in memory. Several servers can act as one by
+//! sharing them through Redis, as the `cluster` module describes. Browsers connect to
+//! `/app/{key}`, and applications publish events through the signed HTTP API under `/apps/{id}`,
+//! as they do with any Reverb server.
 
 mod api;
 mod app;
 mod channel;
+#[cfg(feature = "redis")]
+mod cluster;
 mod commands;
 mod connection;
 mod frame;
@@ -114,12 +117,26 @@ async fn serve(
     log: Log,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let apps = settings
+        .apps
+        .iter()
+        .map(|app| Arc::new(App::new(app.clone(), log.clone())))
+        .collect();
+
+    run(listener, settings, front, tls, apps, stop).await
+}
+
+/// Serves `apps` on `listener`, behind `front`, until `stop` completes, then closes every connection.
+async fn run(
+    listener: TcpListener,
+    settings: &Reverb,
+    front: &Front,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    apps: Vec<Arc<App>>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
     let shared = Arc::new(Shared {
-        apps: settings
-            .apps
-            .iter()
-            .map(|app| Arc::new(App::new(app.clone(), log.clone())))
-            .collect(),
+        apps,
         shutdown: watch::Sender::new(false),
         writers: Arc::new(writers()),
     });

@@ -53,6 +53,31 @@ impl Start {
             console.error("each Reverb application needs an ID, a key, and a secret");
             return Ok(1);
         }
+        #[cfg(not(feature = "redis"))]
+        if settings.scaling.is_some() {
+            console.error("`REVERB_SCALING_ENABLED` needs the framework's `redis` feature");
+            return Ok(1);
+        }
+        #[cfg(feature = "redis")]
+        let cluster = match &settings.scaling {
+            None => None,
+            Some(scaling) => {
+                let joined = async {
+                    let redis = crate::redis::connection(&scaling.connection)?;
+                    super::cluster::Cluster::join(redis, &scaling.channel).await
+                };
+                match joined.await {
+                    Ok(joined) => Some(joined),
+                    Err(error) => {
+                        console.error(format!(
+                            "couldn't subscribe to the Redis channel `{}`: {error}",
+                            scaling.channel
+                        ));
+                        return Ok(1);
+                    }
+                }
+            }
+        };
 
         let front = front();
         let tls = settings
@@ -84,9 +109,16 @@ impl Start {
             "Reverb running at `{scheme}://{local}{path}`. Press Ctrl+C to stop."
         ));
 
-        let server = serve(listener, &settings, &front, tls, log, async move {
+        let stop = async move {
             let _ = stop.wait_for(|stopped| *stopped).await;
-        });
+        };
+        let server = async move {
+            #[cfg(feature = "redis")]
+            if let Some(joined) = cluster {
+                return super::cluster::serve(listener, &settings, &front, tls, log, joined, stop).await;
+            }
+            serve(listener, &settings, &front, tls, log, stop).await
+        };
         let mut server = std::pin::pin!(server);
         loop {
             tokio::select! {
