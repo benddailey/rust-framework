@@ -43,6 +43,20 @@ Keys that earlier versions stored are in uppercase, and a `Ulid` is now bound in
 
 **What to search for:** `TypesenseEngine {` across `src/` and `tests/`.
 
+#### Scoped route bindings need a relationship
+
+A [nested model](models.md#nested-models) is scoped to its parent when the child parameter uses a custom key, such as `/users/{user}/blog/{post:slug}`, or when the route or group calls `scope_bindings`. When no relationship connects the two models, earlier versions looked up the child without its parent. Laravel now responds with a `500` instead, naming both models. The route still compiles, so the error appears only when the route is called. The same applies to scoped broadcast channels and to a parent or child that implements `RouteModel` by hand.
+
+If the child should belong to the parent, add the [relationship](model-relationships.md) between them. If it shouldn't, such as a period shared by every group in `/groups/{group}/periods/{period:number}`, call `without_scoped_bindings` on the route or group:
+
+```rust
+route
+    .put("/groups/{group}/periods/{period:number}", groups::periods::update)
+    .without_scoped_bindings();
+```
+
+**What to search for:** route paths that nest a `{child:key}` parameter under another parameter, `scope_bindings`, and `impl RouteModel` across `src/`.
+
 ---
 
 ### Behavioral changes and optional cleanups
