@@ -353,6 +353,12 @@ pub async fn store() -> Redirect {
 }
 ```
 
+To send a guest to log in from your own code and remember the page for `Redirect::intended`, use `Redirect::guest`. It remembers the page as [`Authenticate`](authentication.md#redirecting-guests) does:
+
+```rust
+Redirect::guest("/staff/login")
+```
+
 <a name="redirect-status-codes"></a>
 ### Redirect status codes
 

@@ -3,18 +3,20 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use http::{Method, StatusCode};
+use http::StatusCode;
 
-use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
+use super::redirect::remember_intended;
+use super::{Auth, AuthCache, Authenticatable, Registry, RequestGuard, RequestUser};
+use crate::context::{Context, Internals as _};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next, Redirect, Request, Response};
 use crate::routing::url::route_to;
 
 /// Middleware that lets through only users the session guard logged in.
 ///
-/// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page). For a `GET`
-/// request, the session remembers the page for [`Redirect::intended`]. A request that expects
-/// JSON, or any request in an application without a login page, gets a `401` instead.
+/// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page),
+/// remembering the page for [`Redirect::intended`] as [`Redirect::guest`] does. A request that
+/// expects JSON, or any request in an application without a login page, gets a `401` instead.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
@@ -41,8 +43,8 @@ impl Middleware for Authenticate {
 }
 
 /// A guest where a logged-in user is needed. The error handler sends a browser to the login
-/// page, remembering a `GET` request's page for [`Redirect::intended`]. A request that expects
-/// JSON, or an application without a login page, gets a `401`.
+/// page, remembering the page for [`Redirect::intended`] as [`Redirect::guest`] does. A request
+/// that expects JSON, or an application without a login page, gets a `401`.
 #[derive(Debug, thiserror::Error)]
 #[error("Unauthenticated.")]
 struct Unauthenticated;
@@ -74,24 +76,15 @@ pub(crate) fn redirect_guest(
         .pages
         .login?;
 
-    remember_intended(request);
+    if let Some(context) = Context::current() {
+        remember_intended(&context);
+    }
     let redirect = route_to(login.handler, ()).map(Redirect::to);
 
     let mut response = crate::http::IntoResponse::into_response(redirect).into_http();
     response.extensions_mut().insert(GuestRejected);
 
     Some(response)
-}
-
-/// Remembers a `GET` request's page for [`Redirect::intended`]. A route without a session, such as
-/// a route outside the `web` group that a [`RequestGuard`] protects, still redirects the guest,
-/// but the guest lands on the default page after logging in.
-fn remember_intended(request: &Request) {
-    if *request.method() == Method::GET
-        && let Ok(session) = request.session()
-    {
-        session.put(INTENDED, request.full_url());
-    }
 }
 
 impl Authenticate {
@@ -417,9 +410,9 @@ impl Middleware for RedirectIfAuthenticated {
 /// derive [`MustVerifyEmail`](trait@super::MustVerifyEmail) always get through.
 ///
 /// It sends a user who hasn't verified their email to the handler marked
-/// [`#[laravel::auth::page(verification_notice)]`](macro@super::page). For a `GET` request, the session
-/// remembers the page for [`Redirect::intended`]. A request that expects JSON, or any request in
-/// an application without a notice page, gets a `403` instead. A guest gets the response that
+/// [`#[laravel::auth::page(verification_notice)]`](macro@super::page), remembering the page for
+/// [`Redirect::intended`] as [`Redirect::guest`] does. A request that expects JSON, or any request
+/// in an application without a notice page, gets a `403` instead. A guest gets the response that
 /// [`Authenticate`] gives one.
 ///
 /// ```no_run
@@ -447,7 +440,7 @@ impl Middleware for RequireVerifiedEmail {
             return Err(crate::abort_with(403, "Your email address is not verified."));
         };
 
-        remember_intended(&request);
+        remember_intended(&Context::expect("RequireVerifiedEmail"));
 
         Ok(Response::new(Redirect::to(route_to(notice.handler, ())?)))
     }

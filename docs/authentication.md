@@ -385,7 +385,26 @@ pub fn routes(route: &mut Router) {
 <a name="redirecting-guests"></a>
 ### Redirecting guests
 
-`Authenticate` sends a guest to the [login page](#marking-pages). If the guest was visiting a page with `GET`, the session stores that URL so `Redirect::intended` can redirect them back after logging in. A request expecting JSON, or an application without a login page, receives a `401` instead.
+`Authenticate` sends a guest to the [login page](#marking-pages), and the session remembers where they were so `Redirect::intended` can redirect them back after logging in. For a `GET` request, that's the page they asked for. For a form submission, such as one sent after their session expired, it's the page the form was on: the request's `Referer` when it's on your application, or else the last page the session saw, or else your application's URL. A request expecting JSON, or an application without a login page, receives a `401` instead.
+
+Middleware of your own can send guests to log in the same way with `Redirect::guest`, which remembers the page just as `Authenticate` does before redirecting:
+
+```rust
+use laravel::auth::Auth;
+use laravel::http::{Next, middleware};
+use laravel::prelude::*;
+
+use crate::models::User;
+
+#[middleware]
+pub async fn require_staff(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
+    if auth.user().await?.is_none() {
+        return Ok(Redirect::guest("/staff/login").into_response());
+    }
+
+    Ok(next.run(request).await)
+}
+```
 
 <a name="pages-for-guests-only"></a>
 ### Pages for guests only

@@ -411,6 +411,23 @@ impl laravel::http::Middleware for AskForTheUser {
     }
 }
 
+/// Sends guests to log in with `Redirect::guest`, as an application's own middleware might.
+struct RequireUser;
+
+impl laravel::http::Middleware for RequireUser {
+    async fn handle(&self, request: Request, next: laravel::http::Next) -> laravel::Result<laravel::http::Response> {
+        if request.user::<User>().await?.is_none() {
+            return Ok(Redirect::guest("/login").into_response());
+        }
+
+        Ok(next.run(request).await)
+    }
+}
+
+async fn reports(user: Authenticated<User>) -> String {
+    format!("Reports for {}", user.email)
+}
+
 /// Shares the logged-in user's email with every page.
 #[cfg(feature = "inertia")]
 struct ShareUser;
@@ -499,6 +516,10 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     .group(|route| {
                         route.get("/keyed", me);
                     });
+                route.middleware(RequireUser).group(|route| {
+                    route.get("/reports", reports);
+                    route.post("/reports", reports);
+                });
                 route.post("/logout", logout);
                 route.post("/logout-current-device", logout_current_device);
                 route.post("/sessions/{email}", log_in_by_email);
@@ -727,6 +748,67 @@ async fn guests_log_in_and_arrive_at_the_page_they_wanted() {
         .header("accept", "application/json")
         .await
         .assert_unauthorized();
+}
+
+#[tokio::test]
+async fn guests_who_submit_a_form_log_in_and_arrive_back_at_the_form() {
+    let (app, _) = with_taylor().await;
+
+    let guest = app
+        .post("/password")
+        .header("referer", "http://localhost/settings?tab=security")
+        .form(json!({ "password": "new-password" }))
+        .await;
+    guest.assert_redirect_to("http://localhost/login");
+
+    log_in_with_cookies_from(&app, &guest)
+        .await
+        .assert_redirect_to("http://localhost/settings?tab=security");
+}
+
+#[tokio::test]
+async fn guests_that_middleware_redirects_log_in_and_arrive_at_the_page_they_wanted() {
+    let (app, _) = with_taylor().await;
+
+    let guest = app.get("/reports?year=2026").await;
+    guest.assert_redirect_to("/login");
+
+    let response = log_in_with_cookies_from(&app, &guest).await;
+    response.assert_redirect_to("http://localhost/reports?year=2026");
+    app.get("/reports")
+        .with_cookies_from(&response)
+        .await
+        .assert_ok()
+        .assert_see("Reports for taylor@example.com");
+}
+
+#[tokio::test]
+async fn guests_that_middleware_redirects_from_a_form_log_in_and_arrive_back_at_the_form() {
+    let (app, _) = with_taylor().await;
+
+    let guest = app
+        .post("/reports")
+        .header("referer", "http://localhost/reports?year=2026")
+        .await;
+    guest.assert_redirect_to("/login");
+    log_in_with_cookies_from(&app, &guest)
+        .await
+        .assert_redirect_to("http://localhost/reports?year=2026");
+
+    let from_elsewhere = app
+        .post("/reports")
+        .header("referer", "https://elsewhere.example/reports")
+        .await;
+    log_in_with_cookies_from(&app, &from_elsewhere)
+        .await
+        .assert_redirect_to("http://localhost/");
+}
+
+async fn log_in_with_cookies_from(app: &Application, guest: &TestResponse) -> TestResponse {
+    app.post("/login")
+        .with_cookies_from(guest)
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await
 }
 
 #[tokio::test]
